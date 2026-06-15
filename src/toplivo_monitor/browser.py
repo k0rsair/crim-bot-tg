@@ -41,6 +41,11 @@ def is_map_ready_html(html: str) -> bool:
     )
 
 
+def _is_transient_navigation_content_error(error: Exception) -> bool:
+    message = str(error).lower()
+    return "page.content" in message and "page is navigating" in message
+
+
 class BrowserSessionManager(AbstractContextManager):
     def __init__(self, settings: RuntimeSettings, state_store: SessionStateStore) -> None:
         self.settings = settings
@@ -209,7 +214,12 @@ class BrowserSessionManager(AbstractContextManager):
                 page.wait_for_timeout(2000)
                 continue
             page.wait_for_timeout(1000)
-            html = page.content()
+            html = self._read_page_content(page, attempt=attempt, phase="initial-load")
+            if html is None:
+                last_navigation_error = SiteNavigationError(
+                    "Page kept navigating during barrier check after initial load"
+                )
+                continue
             if not is_barrier_html(html) and self._wait_for_map_ready(page, attempt=attempt, phase="initial-load"):
                 LOGGER.info(
                     "[browser._ensure_site_ready] Barrier already clear and map is ready",
@@ -227,7 +237,12 @@ class BrowserSessionManager(AbstractContextManager):
             )
             page.wait_for_timeout(self.settings.barrier_wait_seconds * 1000)
             page.wait_for_timeout(1000)
-            html = page.content()
+            html = self._read_page_content(page, attempt=attempt, phase="post-barrier")
+            if html is None:
+                last_navigation_error = SiteNavigationError(
+                    "Page kept navigating during barrier check after barrier wait"
+                )
+                continue
             if not is_barrier_html(html) and self._wait_for_map_ready(page, attempt=attempt, phase="post-barrier"):
                 LOGGER.info(
                     "[browser._ensure_site_ready] Barrier passed and map is ready after waiting",
@@ -285,19 +300,25 @@ class BrowserSessionManager(AbstractContextManager):
                 timeout=self.settings.request_timeout_seconds * 1000,
             )
         except Exception as error:
-            html = page.content()
+            html = self._read_page_content(page, attempt=attempt, phase="{0}-predicate-failed".format(phase))
             LOGGER.warning(
                 "[browser._wait_for_map_ready] Map-ready predicate failed",
                 extra={
                     "attempt": attempt,
                     "phase": phase,
                     "error": str(error),
-                    "map_ready_html": is_map_ready_html(html),
+                    "map_ready_html": is_map_ready_html(html) if html is not None else None,
                 },
             )
             return False
 
-        html = page.content()
+        html = self._read_page_content(page, attempt=attempt, phase="{0}-ready".format(phase))
+        if html is None:
+            LOGGER.warning(
+                "[browser._wait_for_map_ready] Map-ready predicate passed but page content remained unstable",
+                extra={"attempt": attempt, "phase": phase},
+            )
+            return False
         LOGGER.info(
             "[browser._wait_for_map_ready] Map-ready state confirmed",
             extra={
@@ -307,6 +328,41 @@ class BrowserSessionManager(AbstractContextManager):
             },
         )
         return True
+
+    def _read_page_content(self, page: Any, attempt: int, phase: str) -> Optional[str]:
+        for content_attempt in range(1, 4):
+            try:
+                return page.content()
+            except Exception as error:
+                if not _is_transient_navigation_content_error(error):
+                    raise
+                LOGGER.warning(
+                    "[browser._read_page_content] Page content requested during navigation; retrying",
+                    extra={
+                        "attempt": attempt,
+                        "phase": phase,
+                        "content_attempt": content_attempt,
+                        "error": str(error),
+                    },
+                )
+                try:
+                    page.wait_for_load_state("domcontentloaded", timeout=3000)
+                except Exception as wait_error:
+                    LOGGER.debug(
+                        "[browser._read_page_content] domcontentloaded wait did not settle content read",
+                        extra={
+                            "attempt": attempt,
+                            "phase": phase,
+                            "content_attempt": content_attempt,
+                            "error": str(wait_error),
+                        },
+                    )
+                page.wait_for_timeout(500)
+        LOGGER.warning(
+            "[browser._read_page_content] Page content stayed unavailable after navigation retries",
+            extra={"attempt": attempt, "phase": phase},
+        )
+        return None
 
     def _persist_session_state(self) -> None:
         if self._context is None:
