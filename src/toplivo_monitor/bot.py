@@ -8,7 +8,7 @@ from .city_directory import CityDirectory
 from .config import RuntimeSettings
 from .message_builder import FUEL_LABELS
 from .subscriber_store import ConversationState, Subscriber, SubscriberStore
-from .telegram_api import TelegramBotApi
+from .telegram_api import TelegramApiError, TelegramBotApi
 
 
 LOGGER = logging.getLogger(__name__)
@@ -42,8 +42,14 @@ class TelegramSubscriptionBot:
 
         new_subscriptions = 0
         for update in updates:
-            if self._handle_update(update):
-                new_subscriptions += 1
+            try:
+                if self._handle_update(update):
+                    new_subscriptions += 1
+            except Exception as error:
+                LOGGER.error(
+                    "[bot.TelegramSubscriptionBot.poll_updates] Failed to process Telegram update",
+                    extra={"update_id": update.get("update_id"), "error": str(error)},
+                )
 
         max_update_id = max(int(update["update_id"]) for update in updates)
         self.subscriber_store.save_update_offset(max_update_id + 1)
@@ -99,20 +105,20 @@ class TelegramSubscriptionBot:
         conversation = self.subscriber_store.get_conversation(chat_id)
 
         if data.startswith("fuel:"):
-            self.api.answer_callback_query(callback_id)
+            self._answer_callback_query_safely(callback_id)
             return self._handle_fuel_callback(chat_id, message_id, data, conversation, user_payload)
 
         if data.startswith("city:"):
-            self.api.answer_callback_query(callback_id)
+            self._answer_callback_query_safely(callback_id)
             return self._handle_city_callback(chat_id, message_id, data, conversation)
 
         if data == "settings:resubscribe":
-            self.api.answer_callback_query(callback_id)
+            self._answer_callback_query_safely(callback_id)
             self._begin_subscription(chat_id)
             return False
 
         if data == "settings:unsubscribe":
-            self.api.answer_callback_query(callback_id)
+            self._answer_callback_query_safely(callback_id)
             self.subscriber_store.deactivate_subscriber(chat_id)
             self.subscriber_store.clear_conversation(chat_id)
             self.api.edit_message_text(
@@ -122,12 +128,24 @@ class TelegramSubscriptionBot:
             )
             return False
 
-        self.api.answer_callback_query(callback_id, text="Кнопка устарела, начните заново через /subscribe.")
+        self._answer_callback_query_safely(
+            callback_id,
+            text="Кнопка устарела, начните заново через /subscribe.",
+        )
         LOGGER.warning(
             "[bot.TelegramSubscriptionBot._handle_callback_query] Unsupported callback payload received",
             extra={"data": data},
         )
         return False
+
+    def _answer_callback_query_safely(self, callback_id: str, text: str = "") -> None:
+        try:
+            self.api.answer_callback_query(callback_id, text=text)
+        except TelegramApiError as error:
+            LOGGER.warning(
+                "[bot.TelegramSubscriptionBot._answer_callback_query_safely] Failed to answer callback query",
+                extra={"callback_query_id": callback_id, "error": str(error)},
+            )
 
     def _begin_subscription(self, chat_id: int) -> None:
         existing = self.subscriber_store.get_subscriber(chat_id)
