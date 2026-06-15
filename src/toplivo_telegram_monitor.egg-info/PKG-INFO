@@ -1,0 +1,74 @@
+Metadata-Version: 2.4
+Name: toplivo-telegram-monitor
+Version: 0.1.0
+Summary: Fuel availability monitor for toplivo.rk.gov.ru with Telegram notifications
+Requires-Python: >=3.12
+Description-Content-Type: text/markdown
+Requires-Dist: playwright>=1.54.0
+
+# toplivo-telegram-monitor
+
+Python service for checking fuel availability on `https://toplivo.rk.gov.ru/` and sending updates to Telegram every 15 minutes.
+
+## What it monitors
+
+- Fuel categories: `ai92`, `ai92p`, `ai95`, `ai95p`
+- Payment filter: `money`
+- Target scope:
+  - preferred: explicit station names from `hintContent` via `TOPLIVO_STATION_HINTS`
+  - fallback: heuristic filtering for Евпатория when station hints are not configured
+
+## How it works
+
+1. Opens a persistent Playwright browser profile to survive the Krimtekh browser-check page.
+2. Sends the required POST payload from inside the browser session.
+3. Parses either map feature objects (`hintContent` / `iconContent`) or tabular HTML.
+4. Keeps only the configured station whitelist or Евпатория fallback scope.
+5. Stores the last snapshot locally and sends Telegram messages only for the initial snapshot, changes, failures, and recovery.
+
+## Quick start
+
+1. Create a virtual environment with Python 3.12.
+2. Install dependencies:
+
+```bash
+python3.12 -m venv .venv
+source .venv/bin/activate
+pip install -e .
+playwright install chromium
+```
+
+3. Create `.env` from `.env.example`.
+4. Set `TOPLIVO_STATION_HINTS` to the AЗС names you want to monitor, for example:
+
+```env
+TOPLIVO_STATION_HINTS=АТАН АЗС-205,ТЭС АЗС-14
+```
+
+5. Inspect configuration:
+
+```bash
+PYTHONPATH=src python3 -m toplivo_monitor.main show-config
+```
+
+6. Run a one-shot check:
+
+```bash
+PYTHONPATH=src python3 -m toplivo_monitor.main check-now
+```
+
+7. Run the long-lived monitor:
+
+```bash
+PYTHONPATH=src python3 -m toplivo_monitor.main run
+```
+
+## Testing
+
+```bash
+PYTHONPATH=src python3 -m unittest
+```
+
+## Operations
+
+Operational notes and first-run caveats are documented in [docs/operations.md](/Users/k0rsair/Documents/топливо%20Крым/docs/operations.md).
